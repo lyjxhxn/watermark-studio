@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from engine import Options, export_file, watermark, preview, pdf_image, png_bytes, options_from_dict, validate_options
-from image_watermarks import AssetCache, ImageWatermark, image_geometry
+from image_watermarks import AssetCache, ImageWatermark, image_geometry, tiled_rects
 from main import MainWindow, configure_appearance, configure_language
 from version import APP_VERSION
 from pdf_watermark_dialog import PdfWatermarkDialog
@@ -424,6 +424,30 @@ class ImageWatermarkTests(unittest.TestCase):
         record.pop('rotation')
         legacy=options_from_dict({'image_watermarks':[record]})
         self.assertEqual(legacy.image_watermarks[0].rotation,0)
+
+    def test_tiled_image_watermark_repeats_grid_and_rejects_bad_counts(self):
+        mark = replace(self.mark, tiled=True, columns=2, rows=2, width_ratio=.1, opacity=100)
+        options = replace(self.options, image_watermarks=(mark,))
+        image = watermark(self.page_image, options, 100)
+        picture = QImage(self.mark.asset_path)
+        rects = tiled_rects(mark, 1000, 600, picture)
+        self.assertEqual(len(rects), 4)
+        for rect in rects:
+            x, y = int(rect.center().x()), int(rect.center().y())
+            self.assertAlmostEqual(image.pixelColor(x, y).red(), 255, delta=5)
+        # A point that falls between tiles stays untouched.
+        self.assertEqual(image.pixelColor(5, 5).name(), '#ffffff')
+        with self.assertRaisesRegex(ValueError, '超出范围'):
+            replace(mark, columns=21)
+        with self.assertRaisesRegex(ValueError, '超出范围'):
+            replace(mark, rows=0)
+        record = asdict(self.mark)
+        for key in ('tiled', 'columns', 'rows'):
+            record.pop(key)
+        legacy = options_from_dict({'image_watermarks': [record]})
+        self.assertFalse(legacy.image_watermarks[0].tiled)
+        self.assertEqual(legacy.image_watermarks[0].columns, 4)
+        self.assertEqual(legacy.image_watermarks[0].rows, 3)
 
     def test_large_rotated_resize_on_portrait_page_stays_valid(self):
         source=self.root/'portrait.png'

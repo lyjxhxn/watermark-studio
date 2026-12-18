@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygo
 from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsObject, QGraphicsItem
 from shiboken6 import isValid
 
-from image_watermarks import image_geometry, rotated_size
+from image_watermarks import image_geometry, rotated_size, tiled_rects
 
 
 class ResizeHandle:
@@ -192,6 +192,7 @@ class WatermarkCanvas(QGraphicsView):
         self.rotating_item = None
         self.background_item = None
         self.overlays = {}
+        self.tile_groups = {}
         self.editable = True
         self.page_allowed = True
         self.message = '拖入 PDF 或图片\n即可预览水印效果'
@@ -204,6 +205,7 @@ class WatermarkCanvas(QGraphicsView):
         self.scene().blockSignals(False)
         self.background_item = None
         self.overlays = {}
+        self.tile_groups = {}
         self.message = message
         self.viewport().update()
 
@@ -223,9 +225,11 @@ class WatermarkCanvas(QGraphicsView):
         if self.background_item is None:
             return
         active = {mark.uid for mark in marks if self.page_allowed and mark.enabled and mark.uid in assets}
+        tiled = {uid for uid in active if next(m for m in marks if m.uid == uid).tiled}
+        overlaid = active - tiled
         self.scene().blockSignals(True)
         for uid in list(self.overlays):
-            if uid not in active:
+            if uid not in overlaid:
                 item = self.overlays.pop(uid)
                 if self.resizing_item is item:
                     self.resizing_item = None
@@ -233,21 +237,47 @@ class WatermarkCanvas(QGraphicsView):
                     self.rotating_item = None
                 self.scene().removeItem(item)
                 item.deleteLater()
+        for uid in list(self.tile_groups):
+            if uid not in tiled:
+                for item in self.tile_groups.pop(uid):
+                    self.scene().removeItem(item)
         for index, mark in enumerate(marks):
             if mark.uid not in active:
                 continue
-            item = self.overlays.get(mark.uid)
-            if item is None:
-                item = ImageOverlay(self, mark, assets[mark.uid])
-                self.scene().addItem(item)
-                self.overlays[mark.uid] = item
+            if mark.tiled:
+                self.sync_tile_group(mark, assets[mark.uid], len(marks) - index)
             else:
-                item.sync(mark, assets[mark.uid])
-            item.setZValue(len(marks) - index)
-            item.set_editable(self.editable)
-            item.setSelected(mark.uid == selected_uid)
+                item = self.overlays.get(mark.uid)
+                if item is None:
+                    item = ImageOverlay(self, mark, assets[mark.uid])
+                    self.scene().addItem(item)
+                    self.overlays[mark.uid] = item
+                else:
+                    item.sync(mark, assets[mark.uid])
+                item.setZValue(len(marks) - index)
+                item.set_editable(self.editable)
+                item.setSelected(mark.uid == selected_uid)
         self.scene().blockSignals(False)
         self.viewport().update()
+
+    def sync_tile_group(self, mark, image, z_value):
+        """Static, non-interactive clones for a tiled mark; size/rotation stay editable via the form."""
+        page = self.sceneRect()
+        rects = tiled_rects(mark, page.width(), page.height(), image)
+        items = self.tile_groups.get(mark.uid, [])
+        while len(items) < len(rects):
+            clone = ImageOverlay(self, mark, image)
+            clone.set_editable(False)
+            clone.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            self.scene().addItem(clone)
+            items.append(clone)
+        while len(items) > len(rects):
+            self.scene().removeItem(items.pop())
+        for item, rect in zip(items, rects):
+            item.model, item.image = mark, image
+            item.set_rect(rect)
+            item.setZValue(z_value)
+        self.tile_groups[mark.uid] = items
 
     def select_image(self, uid):
         self.scene().blockSignals(True)

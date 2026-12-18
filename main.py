@@ -568,6 +568,24 @@ class MainWindow(QMainWindow):
         rotation_layout.addWidget(self.image_rotation_reset)
         form.addRow('旋转角度',rotation_row)
         layout.addLayout(form)
+        layout.addWidget(label('排列方式'))
+        self.image_mode_combo = QComboBox()
+        self.image_mode_combo.addItems(['重复平铺整个页面', '单个图片居中'])
+        self.image_mode_combo.setToolTip('平铺会按下方的每行数量与行数重复排列，忽略当前拖拽的位置。')
+        self.image_mode_combo.currentIndexChanged.connect(lambda index: self.change_image_value('tiled', index == 0))
+        layout.addWidget(self.image_mode_combo)
+        image_grid_form = QFormLayout()
+        self.image_columns_spin = QSpinBox()
+        self.image_columns_spin.setRange(1, 20)
+        self.image_columns_spin.setValue(4)
+        self.image_columns_spin.valueChanged.connect(lambda value: self.change_image_value('columns', value))
+        self.image_rows_spin = QSpinBox()
+        self.image_rows_spin.setRange(1, 20)
+        self.image_rows_spin.setValue(3)
+        self.image_rows_spin.valueChanged.connect(lambda value: self.change_image_value('rows', value))
+        image_grid_form.addRow('每行数量', self.image_columns_spin)
+        image_grid_form.addRow('行数', self.image_rows_spin)
+        layout.addLayout(image_grid_form)
         self.image_center_button = QPushButton('将所选图片居中')
         self.image_center_button.clicked.connect(self.center_image)
         layout.addWidget(self.image_center_button)
@@ -663,8 +681,13 @@ class MainWindow(QMainWindow):
     def sync_image_controls(self):
         mark = self.selected_image()
         valid = mark is not None and mark.uid in self.image_assets
-        for widget in [self.image_width_spin, self.image_opacity_spin, self.image_rotation_spin, self.image_rotation_reset, self.image_center_button]:
+        for widget in [self.image_width_spin, self.image_opacity_spin, self.image_rotation_spin,
+                       self.image_rotation_reset, self.image_mode_combo]:
             widget.setEnabled(valid)
+        tiled = valid and mark.tiled
+        self.image_columns_spin.setEnabled(tiled)
+        self.image_rows_spin.setEnabled(tiled)
+        self.image_center_button.setEnabled(valid and not tiled)
         row = self.image_list.currentRow()
         self.image_remove_button.setEnabled(mark is not None)
         self.image_up_button.setEnabled(row > 0)
@@ -673,6 +696,9 @@ class MainWindow(QMainWindow):
             self.image_width_spin.blockSignals(True)
             self.image_opacity_spin.blockSignals(True)
             self.image_rotation_spin.blockSignals(True)
+            self.image_mode_combo.blockSignals(True)
+            self.image_columns_spin.blockSignals(True)
+            self.image_rows_spin.blockSignals(True)
             width = mark.width_ratio
             if valid and self.canvas.background_item is not None:
                 page = self.canvas.sceneRect()
@@ -680,11 +706,19 @@ class MainWindow(QMainWindow):
             self.image_width_spin.setValue(width * 100)
             self.image_opacity_spin.setValue(mark.opacity)
             self.image_rotation_spin.setValue(mark.rotation)
+            self.image_mode_combo.setCurrentIndex(0 if mark.tiled else 1)
+            self.image_columns_spin.setValue(mark.columns)
+            self.image_rows_spin.setValue(mark.rows)
             self.image_width_spin.blockSignals(False)
             self.image_opacity_spin.blockSignals(False)
             self.image_rotation_spin.blockSignals(False)
+            self.image_mode_combo.blockSignals(False)
+            self.image_columns_spin.blockSignals(False)
+            self.image_rows_spin.blockSignals(False)
         if mark and mark.uid in self.image_errors:
             self.image_hint.setText(self.image_errors[mark.uid])
+        elif mark and mark.tiled:
+            self.image_hint.setText('平铺模式下，位置由排列方式决定；请用下方数值调整大小与旋转角度。布局统一应用到选定页和批量文件。')
         else:
             self.image_hint.setText('拖动水印移动，拉动四角等比缩放，拖动圆形手柄旋转。按住 Shift 每 15° 吸附。布局统一应用到选定页和批量文件。')
 

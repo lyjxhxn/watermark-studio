@@ -25,6 +25,9 @@ class ImageWatermark:
     opacity: int = 100
     enabled: bool = True
     rotation: float = 0.0
+    tiled: bool = False
+    columns: int = 4
+    rows: int = 3
 
     def __post_init__(self):
         values = (self.center_x, self.center_y, self.width_ratio, self.opacity, self.rotation)
@@ -35,6 +38,9 @@ class ImageWatermark:
             raise ValueError('水印的位置、大小、透明度或旋转角度超出范围。')
         if not isinstance(self.asset_path, str) or not isinstance(self.uid, str) or not self.uid:
             raise ValueError('图片水印记录无效。')
+        if (not isinstance(self.columns, int) or not isinstance(self.rows, int) or
+                not (1 <= self.columns <= 20 and 1 <= self.rows <= 20)):
+            raise ValueError('平铺的每行数量或行数超出范围。')
 
 
 def read_image(mark):
@@ -56,17 +62,30 @@ def rotated_size(width, height, rotation):
     return width*cosine + height*sine, width*sine + height*cosine
 
 
-def image_geometry(mark, page_width, page_height, image):
-    """Shared normalized placement, always fitted and clamped inside the page."""
+def scaled_size(mark, page_width, page_height, image):
+    """Width/height after fitting the mark's rotated bound inside the page."""
     width = page_width * mark.width_ratio
     height = width * image.height() / image.width()
     bound_width, bound_height = rotated_size(width,height,mark.rotation)
     fit = min(1.0, page_width / bound_width, page_height / bound_height)
-    width, height = width * fit, height * fit
-    bound_width, bound_height = bound_width*fit, bound_height*fit
+    return width * fit, height * fit
+
+
+def image_geometry(mark, page_width, page_height, image):
+    """Shared normalized placement, always fitted and clamped inside the page."""
+    width, height = scaled_size(mark, page_width, page_height, image)
+    bound_width, bound_height = rotated_size(width,height,mark.rotation)
     center_x = min(max(mark.center_x*page_width,bound_width/2),page_width-bound_width/2)
     center_y = min(max(mark.center_y*page_height,bound_height/2),page_height-bound_height/2)
     return QRectF(center_x-width/2, center_y-height/2, width, height)
+
+
+def tiled_rects(mark, page_width, page_height, image):
+    """Evenly spaced grid covering the whole page, matching text watermark tiling."""
+    width, height = scaled_size(mark, page_width, page_height, image)
+    return [QRectF((column+0.5)*page_width/mark.columns - width/2,
+                   (row+0.5)*page_height/mark.rows - height/2, width, height)
+            for row in range(mark.rows) for column in range(mark.columns)]
 
 
 class AssetCache:
