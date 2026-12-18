@@ -20,7 +20,17 @@ from main import MainWindow, STYLE
 
 app = QApplication.instance() or QApplication([])
 if not getattr(app,'_test_shutdown_registered',False):
-    atexit.register(app.shutdown)
+    def _shutdown_app():
+        # A failing Qt teardown must not turn a passing suite into exit 1
+        # (observed on Windows CI: "Ran 30 tests ... OK" then exit code 1).
+        try:
+            for widget in app.topLevelWidgets():
+                widget.close()
+            app.processEvents()
+            app.shutdown()
+        except Exception:
+            pass
+    atexit.register(_shutdown_app)
     app._test_shutdown_registered=True
 app.setStyle('Fusion')
 app.setStyleSheet(STYLE)
