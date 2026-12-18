@@ -30,8 +30,7 @@ if not getattr(app,'_test_shutdown_registered',False):
             app.shutdown()
         except Exception:
             pass
-    # NOTE: do not atexit-register app.shutdown(); on Windows CI it made
-    # a passing suite ("Ran 30 tests ... OK") exit with code 1.
+    atexit.register(_shutdown_app)
     app._test_shutdown_registered=True
 app.setStyle('Fusion')
 app.setStyleSheet(STYLE)
