@@ -55,20 +55,35 @@ jobs:
           "release=$release" >> $env:GITHUB_OUTPUT
           Write-Host "Release version: $release"
 
-      - name: Name release asset and checksum
+      - name: Build portable zip
+        shell: cmd
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python package_release.py
+
+      - name: Name release assets and checksum
         shell: pwsh
         run: |
+          $release = "${{ steps.version.outputs.release }}"
           $exe = Get-ChildItem dist\*.exe | Select-Object -First 1
-          $name = "watermark-studio-${{ steps.version.outputs.release }}-windows-x64.exe"
-          Copy-Item $exe.FullName "dist\$name"
-          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File -Encoding ascii "dist\$name.sha256.txt"
+          $exeName = "watermark-studio-$release-windows-x64.exe"
+          Copy-Item $exe.FullName "dist\$exeName"
+          $zip = Get-ChildItem ..\watermark-studio-*-windows-x64.zip | Select-Object -First 1
+          $zipName = "watermark-studio-$release-windows-x64.zip"
+          Copy-Item $zip.FullName "dist\$zipName"
+          $lines = foreach ($name in @($exeName, $zipName)) {
+            $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name"
+          }
+          $lines | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
 
-      - name: Upload EXE artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: watermark-studio-windows-x64
-          path: dist/*.exe
+          path: |
+            dist/watermark-studio-*-windows-x64.exe
+            dist/watermark-studio-*-windows-x64.zip
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -77,7 +92,9 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.release }}
           name: 水印工坊 ${{ steps.version.outputs.release }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
           generate_release_notes: true
           files: |
             dist/watermark-studio-*-windows-x64.exe
-            dist/watermark-studio-*-windows-x64.exe.sha256.txt
+            dist/watermark-studio-*-windows-x64.zip
+            dist/SHA256SUMS.txt
