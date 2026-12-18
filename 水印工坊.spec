@@ -30,6 +30,16 @@ for runtime_name in sorted(runtime_names):
     source = qt_folder / runtime_name
     if source.exists():
         a.binaries.append((runtime_name, str(source), 'BINARY'))
+# The app never uses PyMuPDF's layout models or the mupdf development files.
+# `excludes` only drops Python modules, so remove their data files explicitly;
+# this keeps local and CI builds the same size whatever the hooks collect.
+unused_data_prefixes = ('pymupdf/layout/', 'pymupdf/mupdf-devel/')
+
+def _is_unused_data(entry):
+    return entry[0].replace('\\', '/').lower().startswith(unused_data_prefixes)
+
+a.datas = [entry for entry in a.datas if not _is_unused_data(entry)]
+a.binaries = [entry for entry in a.binaries if not _is_unused_data(entry)]
 pyz = PYZ(a.pure)
 
 exe = EXE(
