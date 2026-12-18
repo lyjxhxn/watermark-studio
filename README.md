@@ -1,10 +1,10 @@
-# 水印工坊 v1.2.0 · Watermark Studio
+# 水印工坊 v1.2.1 · Watermark Studio
 
 Windows 桌面水印工具，支持 PDF 和常见图片格式。文字、透明图片和所选 PDF 页面可以同时叠加，在预览中拖动位置、拉动四角等比缩放、拖动圆形手柄旋转，实时预览、批量导出。
 
 水印直接与页面内容合成为图片像素，PDF 每页包含一张不透明图片，没有独立的水印文字、注释或水印图层。全部文件在本机处理。
 
-**[下载 Windows EXE](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.2.0/watermark-studio-v1.2.0-windows-x64.exe)** · **[下载完整便携包](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.2.0/watermark-studio-v1.2.0-windows-x64.zip)** · [所有版本](https://github.com/lyjxhxn/watermark-studio/releases)
+**[下载 Windows EXE](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.2.1/watermark-studio-v1.2.1-windows-x64.exe)** · **[下载完整便携包](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.2.1/watermark-studio-v1.2.1-windows-x64.zip)** · [所有版本](https://github.com/lyjxhxn/watermark-studio/releases)
 
 ![水印工坊桌面界面，使用软件生成的演示内容](docs/images/desktop.png)
 
