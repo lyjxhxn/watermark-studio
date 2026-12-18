@@ -186,8 +186,12 @@ class ImageWatermarkTests(unittest.TestCase):
             self.assertEqual(image.size, (1000,600))
             self.assertEqual(image.getpixel((0,0))[3], 0)
             self.assertEqual(image.getpixel((500,300))[3],128)
-        with self.assertRaises(ValueError):
-            export_file(self.source,self.root/'out',replace(self.options,image_watermarks=()))
+        # No watermark at all (text disabled, no image marks) is a valid
+        # flatten/compress-only export; pixels stay unchanged.
+        plain = export_file(self.source,self.root/'out',replace(self.options,image_watermarks=()))
+        with Image.open(plain) as image:
+            self.assertEqual(image.size, (1000,600))
+            self.assertEqual(image.convert('RGB').getpixel((500,300)), (255,255,255))
 
     def test_cached_assets_survive_original_and_deduplicate_cleanup(self):
         duplicate = self.cache.import_image(self.logo)

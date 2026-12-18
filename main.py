@@ -746,7 +746,12 @@ class MainWindow(QMainWindow):
         self.images_changed()
 
     def update_export_availability(self, *args):
-        valid = ((self.text_enabled.isChecked() and bool(self.text_edit.toPlainText().strip())) or
+        # Text watermark switched off means flatten/compress-only export is
+        # allowed even with no image watermark. Text switched on but left
+        # empty still blocks export, so a cleared text box is not mistaken
+        # for an intentional no-watermark export.
+        valid = (not self.text_enabled.isChecked() or
+                 bool(self.text_edit.toPlainText().strip()) or
                  any(mark.enabled for mark in self.image_marks))
         valid = valid and all(not mark.enabled or mark.uid in self.image_assets for mark in self.image_marks)
         self.export_button.setEnabled(bool(valid) and not getattr(self, '_busy', False))

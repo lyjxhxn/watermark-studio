@@ -43,8 +43,8 @@ def options_from_dict(values):
 
 
 def validate_options(options):
-    if not (options.text_enabled and options.text.strip()) and not any(mark.enabled for mark in options.image_watermarks):
-        raise ValueError('请启用有效文字水印，或添加并启用至少一张图片水印。')
+    # No watermark at all is allowed: export then only rasterizes/flattens
+    # and compresses (e.g. text disabled and no image watermark enabled).
     return load_images(options.image_watermarks)
 
 
