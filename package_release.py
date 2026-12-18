@@ -8,6 +8,11 @@ import urllib.request
 import zipfile
 from version import APP_VERSION
 
+# CI runners may default stdout to cp1252, which cannot print the Chinese
+# release paths below and would fail the step after packaging succeeded.
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
 root = Path(__file__).resolve().parent
 subprocess.run([sys.executable, str(root / 'make_demo_assets.py')], check=True)
 release = root.parent / '水印工坊'
