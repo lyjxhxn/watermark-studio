@@ -171,8 +171,8 @@ def preview(source, page_index, options, include_images=True):
             original.seek(page_index)
             image = pil_image(original)
         scale = min(1, 1600 / max(image.width(), image.height()))
-        image = image.scaled(round(image.width() * scale), round(image.height() * scale),
-                             Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        image = image.scaled(max(1, round(image.width() * scale)), max(1, round(image.height() * scale)),
+                             Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         dpi = options.dpi * scale
     if source.suffix.lower() != '.pdf' or page_index in selected_pages(options.pages, page_count(source)):
         if not include_images:

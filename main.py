@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
+import uuid
 import threading
 from dataclasses import asdict, replace
 
@@ -207,6 +209,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings=None, interactive=True, cache_dir=None):
         super().__init__()
         self.settings = settings or QSettings('WatermarkStudio', 'WatermarkStudio')
+        self.settings_load_failed = False
         self.interactive = interactive
         self.worker = None
         self.preview_image = None
@@ -791,6 +794,8 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(bool(valid) and not getattr(self, '_busy', False))
 
     def save_settings(self):
+        if self.settings_load_failed:
+            return
         self.settings.setValue('options', json.dumps(asdict(self.get_options()), ensure_ascii=False))
         self.settings.setValue('folder', self.folder_edit.text())
         self.settings.sync()
@@ -850,11 +855,25 @@ class MainWindow(QMainWindow):
         self.compression_value.setText(text)
 
     def load_settings(self):
+        raw = self.settings.value('options', '{}')
         try:
-            options = options_from_dict(json.loads(self.settings.value('options', '{}')))
+            if self.settings.status() != QSettings.Status.NoError:
+                raise ValueError
+            options = options_from_dict(json.loads(raw))
             self.apply_options(options)
             self.folder_edit.setText(self.settings.value('folder', ''))
         except (ValueError, TypeError):
+            self.settings_load_failed = True
+            try:
+                path = Path(self.settings.fileName())
+                if path.is_file():
+                    shutil.copyfile(path, path.with_name(f'{path.name}.{uuid.uuid4().hex}.bak'))
+                else:
+                    # Windows 原生 QSettings 使用注册表，单独备份原始 JSON。
+                    backup = self.asset_cache.directory / f'options.{uuid.uuid4().hex}.json.bak'
+                    backup.write_text(str(raw), encoding='utf-8')
+            except OSError:
+                pass  # 备份失败也必须保留原设置和缓存。
             self.apply_options(Options())
 
     def reset_options(self):

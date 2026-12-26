@@ -210,6 +210,9 @@ class WatermarkCanvas(QGraphicsView):
         self.viewport().update()
 
     def set_page(self, image, marks, assets, allowed=True, selected_uid=''):
+        if image.isNull() or image.width() <= 0 or image.height() <= 0:
+            self.show_message('无法预览图片。')
+            return
         self.page_allowed = allowed
         self.message = ''
         if self.background_item is None:
@@ -417,6 +420,8 @@ class WatermarkCanvas(QGraphicsView):
     def fit_page(self):
         if self.background_item is not None and self.viewport().width() > 0 and self.viewport().height() > 0:
             page = self.sceneRect()
+            if page.isEmpty():
+                return
             factor = min(self.viewport().width()/page.width(), self.viewport().height()/page.height())
             margin = 8/max(factor,0.001)
             self.fitInView(page.adjusted(-margin,-margin,margin,margin), Qt.AspectRatioMode.KeepAspectRatio)

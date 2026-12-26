@@ -140,7 +140,7 @@ class AssetCache:
 
     def _store(self, contents, name):
         destination = self.directory / (hashlib.sha256(contents).hexdigest() + '.png')
-        if not destination.exists():
+        if not destination.exists() or QImage(str(destination)).isNull():
             temporary = self.directory / (uuid.uuid4().hex + '.tmp')
             try:
                 temporary.write_bytes(contents)
