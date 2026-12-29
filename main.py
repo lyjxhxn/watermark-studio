@@ -1,8 +1,7 @@
 """水印工坊 — Windows desktop watermark application."""
+import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
 import sys
 import uuid
 import threading
@@ -18,7 +17,8 @@ from PySide6.QtWidgets import (
     QFrame, QSizePolicy, QAbstractItemView, QTabWidget, QCheckBox,
 )
 
-from engine import Options, SUPPORTED, Cancelled, export_file, page_count, preview, selected_pages, validate_options, options_from_dict
+from engine import (Options, SUPPORTED, Cancelled, PreviewCache, export_file, options_from_dict,
+                    page_count, page_ranges, preview, validate_options)
 from single_instance import SingleInstance
 from version import APP_VERSION
 from image_watermarks import AssetCache, read_image, image_geometry
@@ -210,9 +210,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings or QSettings('WatermarkStudio', 'WatermarkStudio')
         self.settings_load_failed = False
+        self.saved_marks = ()
         self.interactive = interactive
         self.worker = None
         self.preview_image = None
+        self.preview_cache = PreviewCache()
+        self.preview_pending = False
         self.color = '#969696'
         self.last_outputs = []
         self.last_errors = []
@@ -609,6 +612,7 @@ class MainWindow(QMainWindow):
     def reload_images(self, selected_uid=None):
         selected_uid = self.selected_image_uid() if selected_uid is None else selected_uid
         self.image_assets, self.image_errors = {}, {}
+        decoded = {}
         self.image_list.blockSignals(True)
         self.image_list.clear()
         for index, mark in enumerate(self.image_marks):
@@ -617,7 +621,9 @@ class MainWindow(QMainWindow):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if mark.enabled else Qt.CheckState.Unchecked)
             try:
-                image = read_image(mark)
+                if mark.asset_path not in decoded:
+                    decoded[mark.asset_path] = read_image(mark)
+                image = decoded[mark.asset_path]
                 self.image_assets[mark.uid] = image
                 item.setIcon(QIcon(QPixmap.fromImage(image)))
                 item.setToolTip(mark.name)
@@ -793,16 +799,22 @@ class MainWindow(QMainWindow):
         valid = valid and all(not mark.enabled or mark.uid in self.image_assets for mark in self.image_marks)
         self.export_button.setEnabled(bool(valid) and not getattr(self, '_busy', False))
 
-    def save_settings(self):
-        if self.settings_load_failed:
-            return
-        self.settings.setValue('options', json.dumps(asdict(self.get_options()), ensure_ascii=False))
-        self.settings.setValue('folder', self.folder_edit.text())
+    def save_settings(self, *, recovering=False):
+        if self.settings_load_failed and not recovering:
+            return False
+        options = self.get_options()
+        raw = json.dumps(asdict(options), ensure_ascii=False)
+        folder = self.folder_edit.text()
+        self.settings.setValue('options', raw)
+        self.settings.setValue('folder', folder)
         self.settings.sync()
-        if self.settings.status() == QSettings.Status.NoError:
-            self.asset_cache.cleanup(self.image_marks)
-        else:
+        if (self.settings.status() != QSettings.Status.NoError or
+                self.settings.value('options') != raw or self.settings.value('folder') != folder):
             self.status.setText('设置保存失败，请检查用户数据目录的写入权限。')
+            return False
+        self.asset_cache.cleanup(options.image_watermarks, previous=self.saved_marks)
+        self.saved_marks = options.image_watermarks
+        return True
 
     def connect_controls(self):
         self.text_enabled.toggled.connect(self.schedule_preview)
@@ -854,31 +866,57 @@ class MainWindow(QMainWindow):
         text = '0% · PDF/WebP 无损' if value == 0 else f'{value}% · 质量 {round(100-value*0.65)}'
         self.compression_value.setText(text)
 
+    def backup_settings(self):
+        """Preserve each distinct broken configuration once, including registry-backed JSON."""
+        try:
+            path = Path(self.settings.fileName())
+            if path.is_file():
+                data = path.read_bytes()
+                target = path.with_name(f'{path.name}.{hashlib.sha256(data).hexdigest()}.bak')
+            else:
+                data = str(self.settings.value('options', '')).encode('utf-8')
+                target = self.asset_cache.directory / f'options.{hashlib.sha256(data).hexdigest()}.json.bak'
+            if not target.exists():
+                temporary = target.with_name(f'{uuid.uuid4().hex}.tmp')
+                try:
+                    temporary.write_bytes(data)
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            return target.read_bytes() == data
+        except (OSError, UnicodeError):
+            return False
+
     def load_settings(self):
         raw = self.settings.value('options', '{}')
         try:
-            if self.settings.status() != QSettings.Status.NoError:
+            folder = self.settings.value('folder', '')
+            if self.settings.status() != QSettings.Status.NoError or not isinstance(folder, str):
                 raise ValueError
             options = options_from_dict(json.loads(raw))
             self.apply_options(options)
-            self.folder_edit.setText(self.settings.value('folder', ''))
-        except (ValueError, TypeError):
+            self.saved_marks = options.image_watermarks
+            self.folder_edit.setText(folder)
+        except (ValueError, TypeError, OverflowError, RecursionError):
             self.settings_load_failed = True
-            try:
-                path = Path(self.settings.fileName())
-                if path.is_file():
-                    shutil.copyfile(path, path.with_name(f'{path.name}.{uuid.uuid4().hex}.bak'))
-                else:
-                    # Windows 原生 QSettings 使用注册表，单独备份原始 JSON。
-                    backup = self.asset_cache.directory / f'options.{uuid.uuid4().hex}.json.bak'
-                    backup.write_text(str(raw), encoding='utf-8')
-            except OSError:
-                pass  # 备份失败也必须保留原设置和缓存。
             self.apply_options(Options())
+            self.reset_button.setText('恢复默认设置并重新启用保存')
+            if self.backup_settings():
+                self.status.setText('设置读取失败，已备份并暂停保存。请点击“恢复默认设置并重新启用保存”。')
+            else:
+                self.status.setText('设置读取和备份失败，已暂停保存。请检查写入权限后恢复默认设置。')
 
     def reset_options(self):
+        if self.settings_load_failed and (not self.backup_settings() or
+                                          self.settings.status() != QSettings.Status.NoError):
+            self.status.setText('无法安全备份或写入设置，已保留原设置与图片副本。请检查权限后重试。')
+            return
         self.apply_options(Options())
-        self.save_settings()
+        saved = self.save_settings(recovering=self.settings_load_failed)
+        if self.settings_load_failed and saved:
+            self.settings_load_failed = False
+            self.reset_button.setText('恢复默认设置')
+            self.status.setText('已恢复默认设置并重新启用保存，原有设置备份与图片副本已保留。')
         self.schedule_preview()
 
     def update_mode(self):
@@ -996,11 +1034,19 @@ class MainWindow(QMainWindow):
         self.schedule_preview()
 
     def schedule_preview(self, *args):
-        self.preview_timer.start()
+        if self.worker:
+            self.preview_pending = True
+        else:
+            self.preview_timer.start()
 
     def refresh_preview(self):
+        self.preview_timer.stop()
+        if self.worker:
+            self.preview_pending = True
+            return
         item = self.file_list.currentItem()
         if not item:
+            self.preview_cache.clear()
             self.preview_image = None
             self.canvas.show_message('拖入 PDF 或图片\n即可预览水印效果')
             self.preview_info.setText('预览会按窗口缩放，导出使用右侧设置的分辨率。')
@@ -1008,8 +1054,9 @@ class MainWindow(QMainWindow):
         try:
             source = item.data(Qt.ItemDataRole.UserRole)['path']
             options = self.get_options()
-            self.preview_image = preview(source, self.page_spin.value() - 1, options, include_images=False)
-            allowed = Path(source).suffix.lower() != '.pdf' or self.page_spin.value()-1 in selected_pages(options.pages, item.data(Qt.ItemDataRole.UserRole)['count'])
+            self.preview_image = preview(source, self.page_spin.value() - 1, options, include_images=False,
+                                         cache=self.preview_cache)
+            allowed = self.preview_cache.allowed
             self.canvas.set_page(self.preview_image, self.image_marks, self.image_assets, allowed, self.selected_image_uid())
             note = '拖动水印移动，拉动四角缩放，拖动圆形手柄旋转。' if allowed else '此页不在水印页码范围内，无法编辑水印。'
             if self.image_errors:
@@ -1042,6 +1089,13 @@ class MainWindow(QMainWindow):
 
     def set_busy(self, busy):
         self._busy = busy
+        if busy:
+            self.preview_pending = self.preview_timer.isActive()
+            self.preview_timer.stop()
+        elif self.preview_pending:
+            self.preview_pending = False
+            self.schedule_preview()
+        self.page_spin.setEnabled(not busy)
         self.canvas.set_editable(not busy)
         for widget in [self.file_panel, self.options_panel, self.folder_edit, self.browse_button, self.export_button]:
             widget.setEnabled(not busy)
@@ -1058,20 +1112,34 @@ class MainWindow(QMainWindow):
             return
         options = self.get_options()
         try:
-            image_assets = validate_options(options)
+            image_assets = validate_options(options, self.image_assets)
         except (ValueError, OSError) as exc:
+            self.reload_images()
+            self.canvas.update_layers(self.image_marks, self.image_assets, self.selected_image_uid())
             self.show_message('请检查水印', str(exc), warning=True)
             return
         if not self.folder_edit.text().strip():
             self.show_message('请选择保存位置', '设置一个输出文件夹后即可开始导出。')
             return
-        try:
-            for source in sources:
-                if Path(source).suffix.lower() == '.pdf':
-                    selected_pages(options.pages, page_count(source))
-        except Exception as exc:
-            self.show_message('请检查页码', f'{Path(source).name}\n{exc}', warning=True)
-            return
+        pdfs = [source for source in sources if Path(source).suffix.lower() == '.pdf']
+        if pdfs and options.pages.strip():
+            try:
+                ranges = page_ranges(options.pages)
+            except ValueError as exc:
+                self.show_message('请检查页码', str(exc), warning=True)
+                return
+            last_page = max(last for _, last in ranges)
+            for source in pdfs:
+                try:
+                    count = page_count(source)
+                except Exception:
+                    # The worker reports unreadable files individually and continues.
+                    continue
+                if last_page > count:
+                    self.show_message('请检查页码',
+                                      f'{Path(source).name}\n页码超出范围：{last_page}，此文件共 {count} 页。',
+                                      warning=True)
+                    return
         self.last_outputs, self.last_errors = [], []
         self.progress_bar.setValue(0)
         self.set_busy(True)

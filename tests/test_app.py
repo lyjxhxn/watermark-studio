@@ -1,44 +1,31 @@
 """Run with: python -m unittest discover -s tests -v"""
 import hashlib
-import atexit
-import os
+from io import BytesIO
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pymupdf as fitz
 from PIL import Image
-from PySide6.QtCore import QEventLoop, QSettings, QTimer, Qt
-from PySide6.QtWidgets import QApplication, QScrollArea
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QScrollArea
 
-from engine import Options, Cancelled, export_file, page_count, selected_pages, watermark, pdf_image, png_bytes, preview
-from main import MainWindow, STYLE
-
-app = QApplication.instance() or QApplication([])
-if not getattr(app,'_test_shutdown_registered',False):
-    def _shutdown_app():
-        # A failing Qt teardown must not turn a passing suite into exit 1
-        # (observed on Windows CI: "Ran 30 tests ... OK" then exit code 1).
-        try:
-            for widget in app.topLevelWidgets():
-                widget.close()
-            app.processEvents()
-            app.shutdown()
-        except Exception:
-            pass
-    atexit.register(_shutdown_app)
-    app._test_shutdown_registered=True
-app.setStyle('Fusion')
-app.setStyleSheet(STYLE)
+from engine import (Options, Cancelled, export_file, page_count, selected_pages, watermark, pdf_image,
+                    pil_image, png_bytes, preview)
+from image_watermarks import AssetCache
+from main import MainWindow
+from tests.qt_support import app, release_window, wait_for_export
 
 
 class WatermarkTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.pdf = self.root / '中文画册.pdf'
         with fitz.open() as doc:
@@ -54,8 +41,11 @@ class WatermarkTests(unittest.TestCase):
         self.out = self.root / '导出'
         self.options = Options(size=28, columns=3, rows=2, opacity=35, compression=0)
 
-    def tearDown(self):
-        self.temp.cleanup()
+    def window(self):
+        settings = QSettings(str(self.root / 'settings.ini'), QSettings.Format.IniFormat)
+        window = MainWindow(settings=settings, interactive=False, cache_dir=self.root/'gui-cache')
+        self.addCleanup(release_window, window)
+        return window
 
     def test_page_ranges(self):
         self.assertEqual(selected_pages('1-3，5,3', 5), [0,1,2,4])
@@ -142,6 +132,82 @@ class WatermarkTests(unittest.TestCase):
         with Image.open(result) as output:
             self.assertEqual(output.size, (80, 120))
             self.assertNotEqual(output.getexif().get(274), 6)
+
+    def test_full_16_bit_grayscale_range_on_pages_and_watermarks(self):
+        opts = Options(text_enabled=False)
+        cache = AssetCache(self.root/'grays')
+        for mode, extension in [('I;16', 'png'), ('I;16', 'tif'), ('I;16B', 'tiff')]:
+            with self.subTest(mode=mode, extension=extension):
+                source = self.root / f'gray.{extension}'
+                gradient = Image.new(mode, (256, 3))
+                for x in range(256):
+                    gradient.paste(x * 257, (x, 0, x+1, 3))
+                gradient.save(source)
+                expected = bytes(range(256)) * 3
+                page = preview(source, 0, opts)
+                self.assertEqual(bytes(page.pixelColor(x, 0).red() for x in range(256)), bytes(range(256)))
+                for result in (cache.import_image(source).asset_path, export_file(source, self.out, opts)):
+                    with Image.open(result) as output:
+                        self.assertEqual(output.convert('L').tobytes(), expected)
+        gradient.save(source, save_all=True, append_images=[gradient])
+        with Image.open(export_file(source, self.out, opts)) as output:
+            self.assertEqual(output.n_frames, 2)
+            output.seek(1)
+            self.assertEqual(output.convert('L').tobytes(), expected)
+
+    def test_direct_export_matches_png_reference_at_all_alpha_levels(self):
+        image = Image.new('RGBA', (257, 33), 'blue')
+        image.putalpha(Image.frombytes('L', image.size, (bytes(range(256)) + b'\x00') * 33))
+        image.save(self.png)
+        marked = watermark(pil_image(image), self.options, self.options.dpi)
+        with Image.open(BytesIO(png_bytes(marked))) as reference:
+            expected = reference.convert('RGBA').tobytes()
+        with patch('engine.png_bytes', side_effect=AssertionError('Unexpected PNG intermediate')):
+            result = export_file(self.png, self.out, self.options)
+        with Image.open(result) as output:
+            self.assertEqual(output.tobytes(), expected)
+
+    def test_preview_caches_base_without_painting_over_it(self):
+        window = self.window()
+        window.add_files([str(self.png)])
+        with patch('engine.Image.open', wraps=Image.open) as opened:
+            window.refresh_preview()
+            before = png_bytes(window.preview_image)
+            window.text_edit.setPlainText('新文字')
+            window.refresh_preview()
+            self.assertNotEqual(before, png_bytes(window.preview_image))
+            window.text_enabled.setChecked(False)
+            window.dpi_spin.setValue(300)
+            window.refresh_preview()
+            self.assertEqual(window.preview_image.pixelColor(300,200).alpha(), 110)
+            self.assertEqual(opened.call_count, 1)
+            Image.new('RGB', (223, 117), 'blue').save(self.png)
+            window.refresh_preview()
+            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(window.preview_image.width(), 223)
+            self.png.unlink()
+            window.refresh_preview()
+            self.assertIsNone(window.preview_image)
+
+    def test_pdf_preview_reuses_page_and_rechecks_range(self):
+        window = self.window()
+        window.add_files([str(self.pdf)])
+        with patch('engine.fitz.open', wraps=fitz.open) as opened:
+            window.refresh_preview()
+            window.range_edit.setText('2')
+            window.dpi_spin.setValue(300)
+            window.refresh_preview()
+            self.assertFalse(window.canvas.page_allowed)
+            self.assertEqual(opened.call_count, 1)
+            window.page_spin.setValue(2)
+            window.refresh_preview()
+            self.assertTrue(window.canvas.page_allowed)
+            self.assertEqual(opened.call_count, 2)
+            window.dpi_spin.setValue(72)
+            window.refresh_preview()
+            self.assertEqual(opened.call_count, 3)
+            self.assertEqual(window.preview_image.width(), 360)
+
     def test_centre_fonts_and_text_change_image(self):
         with fitz.open(self.pdf) as doc:
             base = pdf_image(doc[0], 100)
@@ -166,8 +232,7 @@ class WatermarkTests(unittest.TestCase):
             self.assertAlmostEqual(doc[0].get_images()[0][2] / doc[0].rect.width * 72, 200, delta=0.3)
 
     def test_gui_preview_and_background_batch(self):
-        settings = QSettings(str(self.root / 'settings.ini'), QSettings.Format.IniFormat)
-        window = MainWindow(settings=settings, interactive=False)
+        window = self.window()
         window.show()
         window.apply_options(self.options)
         window.dpi_slider.setValue(150)
@@ -190,27 +255,26 @@ class WatermarkTests(unittest.TestCase):
         window.mode_combo.setCurrentIndex(0)
         self.assertTrue(window.rows_spin.isEnabled())
         window.folder_edit.setText(str(self.out))
+        window.schedule_preview()
         window.start_export()
         self.assertIsNotNone(window.worker)
         self.assertFalse(window.export_button.isEnabled())
-        loop = QEventLoop()
-        window.worker.finished.connect(loop.quit)
-        QTimer.singleShot(30000, loop.quit)
-        loop.exec()
-        app.processEvents()
+        self.assertFalse(window.preview_timer.isActive())
+        self.assertFalse(window.page_spin.isEnabled())
+        wait_for_export(window)
+        self.assertTrue(window.page_spin.isEnabled())
         self.assertIsNone(window.worker)
         self.assertEqual(window.last_errors, [])
         self.assertEqual(len(window.last_outputs), 2)
         self.assertTrue(window.export_button.isEnabled())
         self.assertEqual(window.progress_bar.value(), 100)
-        window.close()
-        window = MainWindow(settings=settings, interactive=False)
+        release_window(window)
+        window = self.window()
         self.assertEqual(window.text_edit.toPlainText(), '内部资料')
-        window.close()
 
     def test_document_ui_screenshot(self):
         source = self.pdf
-        window = MainWindow(settings=QSettings(str(self.root/'ui.ini'), QSettings.Format.IniFormat), interactive=False)
+        window = self.window()
         window.show()
         window.add_files([str(source)])
         window.apply_options(Options(size=120))
@@ -226,29 +290,32 @@ class WatermarkTests(unittest.TestCase):
         app.processEvents()
         window.grab().save(str(folder / 'desktop-sliders.png'))
         self.assertIsNotNone(window.preview_image)
-        window.close()
 
     def test_batch_continues_after_bad_file(self):
-        settings = QSettings(str(self.root/'error.ini'), QSettings.Format.IniFormat)
-        window = MainWindow(settings=settings, interactive=False)
+        window = self.window()
         window.add_files([str(self.pdf), str(self.png)])
         self.pdf.write_bytes(b'broken pdf')
         window.folder_edit.setText(str(self.out))
-        # File unreadable since import: worker records failure and continues.
-        from main import ExportWorker
-        worker = ExportWorker([str(self.pdf), str(self.png)], str(self.out), self.options)
-        result = []
-        worker.completed.connect(lambda outputs, errors, cancelled: result.append((outputs, errors)))
-        loop = QEventLoop()
-        worker.finished.connect(loop.quit)
-        worker.start()
-        QTimer.singleShot(30000, loop.quit)
-        loop.exec()
-        app.processEvents()
-        self.assertEqual(len(result[0][0]), 1)
-        self.assertEqual(len(result[0][1]), 1)
-        worker.wait()
-        window.close()
+        for pages in ('', '1'):
+            with self.subTest(pages=pages):
+                window.range_edit.setText(pages)
+                window.export_button.click()
+                wait_for_export(window)
+                self.assertEqual(len(window.last_outputs), 1)
+                self.assertTrue(Path(window.last_outputs[0]).is_file())
+                self.assertEqual(len(window.last_errors), 1)
+                self.assertIn(self.pdf.name, window.last_errors[0])
+            self.pdf.unlink(missing_ok=True)
+
+    def test_invalid_pdf_page_choices_still_block_batch(self):
+        window = self.window()
+        window.add_files([str(self.pdf), str(self.png)])
+        for pages in ('bad', '3-1', '1,4'):
+            window.range_edit.setText(pages)
+            with patch.object(window, 'show_message') as message:
+                window.export_button.click()
+                self.assertIsNone(window.worker)
+                self.assertEqual(message.call_args.args[0], '请检查页码')
 
 
 if __name__ == '__main__':

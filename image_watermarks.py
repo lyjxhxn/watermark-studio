@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 import hashlib
 import math
+import re
 import uuid
 
 from PIL import Image, ImageOps
@@ -12,6 +13,17 @@ from PySide6.QtGui import QImage
 import pymupdf as fitz
 
 IMAGE_FORMATS = {'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'}
+CACHE_NAME = re.compile(r'[0-9a-f]{64}\.png')
+
+
+def oriented_rgba(original):
+    """Normalize both page pixels and imported watermarks to 8-bit RGBA."""
+    image = ImageOps.exif_transpose(original)
+    if image.mode.startswith('I;16'):
+        # A direct conversion clips everything above 255. Scale the full range,
+        # including big-endian TIFF, rounding to the nearest 8-bit value.
+        image = image.convert('I').point(lambda value: (value + 128) / 257).convert('L')
+    return image.convert('RGBA')
 
 
 @dataclass(frozen=True)
@@ -31,29 +43,51 @@ class ImageWatermark:
 
     def __post_init__(self):
         values = (self.center_x, self.center_y, self.width_ratio, self.opacity, self.rotation)
-        if not all(isinstance(v, (float, int)) and math.isfinite(v) for v in values):
+        if not all(type(v) in (float, int) and math.isfinite(v) for v in values):
             raise ValueError('图片水印的位置或大小无效。')
         if not (0 <= self.center_x <= 1 and 0 <= self.center_y <= 1 and
                 0 < self.width_ratio <= 1 and 1 <= self.opacity <= 100 and -180 <= self.rotation <= 180):
             raise ValueError('水印的位置、大小、透明度或旋转角度超出范围。')
-        if not isinstance(self.asset_path, str) or not isinstance(self.uid, str) or not self.uid:
+        if (not all(isinstance(s, str) and s and '\x00' not in s for s in (self.asset_path, self.uid, self.name))
+                or type(self.enabled) is not bool or type(self.tiled) is not bool or type(self.opacity) is not int):
             raise ValueError('图片水印记录无效。')
-        if (not isinstance(self.columns, int) or not isinstance(self.rows, int) or
+        if (type(self.columns) is not int or type(self.rows) is not int or
                 not (1 <= self.columns <= 20 and 1 <= self.rows <= 20)):
             raise ValueError('平铺的每行数量或行数超出范围。')
 
 
-def read_image(mark):
-    image = QImage(mark.asset_path)
+def read_image(mark, preview_image=None):
+    path = Path(mark.asset_path)
+    try:
+        contents = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f'图片水印“{mark.name}”缺失或损坏，请移除后重新添加。') from exc
+    if CACHE_NAME.fullmatch(path.name):
+        if hashlib.sha256(contents).hexdigest() != path.stem:
+            raise ValueError(f'图片水印“{mark.name}”缓存损坏或已被替换，请重新添加。')
+        # The preview was decoded from the same verified, content-addressed file.
+        if preview_image is not None:
+            return preview_image
+    image = QImage.fromData(contents)
     if image.isNull():
         raise ValueError(f'图片水印“{mark.name}”缺失或损坏，请移除后重新添加。')
     if image.width() * image.height() > 100_000_000:
         raise ValueError(f'图片水印“{mark.name}”过大，请先缩小原图。')
+    if preview_image is not None and image != preview_image:
+        raise ValueError(f'图片水印“{mark.name}”已更改，请检查预览后重新导出。')
     return image
 
 
-def load_images(marks):
-    return {mark.uid: read_image(mark) for mark in marks if mark.enabled}
+def load_images(marks, preview_assets=None):
+    assets, verified = {}, {}
+    for mark in marks:
+        if not mark.enabled:
+            continue
+        if mark.asset_path not in verified:
+            snapshot = preview_assets.get(mark.uid) if preview_assets is not None else None
+            verified[mark.asset_path] = read_image(mark, snapshot)
+        assets[mark.uid] = verified[mark.asset_path]
+    return assets
 
 
 def rotated_size(width, height, rotation):
@@ -105,7 +139,7 @@ class AssetCache:
                     raise ValueError('图片水印需要静态单帧图片，暂不支持动画或多页图片。')
                 if original.width * original.height > 100_000_000:
                     raise ValueError('图片水印过大，请先缩小原图。')
-                image = ImageOps.exif_transpose(original).convert('RGBA')
+                image = oriented_rgba(original)
                 if image.getchannel('A').getbbox() is None:
                     raise ValueError('这张图片完全透明，请选择包含可见内容的图片。')
                 data = BytesIO()
@@ -140,7 +174,7 @@ class AssetCache:
 
     def _store(self, contents, name):
         destination = self.directory / (hashlib.sha256(contents).hexdigest() + '.png')
-        if not destination.exists() or QImage(str(destination)).isNull():
+        if not destination.exists() or destination.read_bytes() != contents:
             temporary = self.directory / (uuid.uuid4().hex + '.tmp')
             try:
                 temporary.write_bytes(contents)
@@ -149,11 +183,15 @@ class AssetCache:
                 temporary.unlink(missing_ok=True)
         return ImageWatermark(asset_path=str(destination), name=name)
 
-    def cleanup(self, marks):
-        referenced = {Path(mark.asset_path).resolve() for mark in marks}
-        for file in self.directory.glob('*.png'):
-            if len(file.stem) == 64 and all(c in '0123456789abcdef' for c in file.stem) and file.resolve() not in referenced:
+    def cleanup(self, marks, *, previous=None):
+        """When saving settings, only remove assets explicitly dropped from a known layout."""
+        referenced = {Path(mark.asset_path).absolute() for mark in marks}
+        candidates = (self.directory.glob('*.png') if previous is None else
+                      {Path(mark.asset_path) for mark in previous})
+        for file in candidates:
+            if (CACHE_NAME.fullmatch(file.name) and file.absolute().parent == self.directory.absolute()
+                    and file.absolute() not in referenced):
                 try:
-                    file.unlink()
+                    file.unlink(missing_ok=True)
                 except OSError:
                     pass

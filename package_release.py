@@ -59,6 +59,7 @@ shutil.copytree(root / 'assets', source_folder / 'assets', dirs_exist_ok=True)
 shutil.copytree(root / 'docs', source_folder / 'docs', dirs_exist_ok=True)
 shutil.copytree(root / 'docs', release / 'docs', dirs_exist_ok=True)
 shutil.copy2(root / 'tests/test_app.py', source_folder / 'tests/test_app.py')
+shutil.copy2(root / 'tests/qt_support.py', source_folder / 'tests/qt_support.py')
 obsolete_local_check = source_folder / 'tests/check_real_pdf.py'
 if obsolete_local_check.exists():
     obsolete_local_check.unlink()

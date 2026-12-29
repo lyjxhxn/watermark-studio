@@ -1,5 +1,5 @@
 """Raster watermark pipeline shared by preview and batch export."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 import math
@@ -8,10 +8,10 @@ import re
 import tempfile
 
 import pymupdf as fitz
-from PIL import Image, ImageOps
+from PIL import Image
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath
-from image_watermarks import ImageWatermark, image_geometry, load_images, tiled_rects
+from image_watermarks import ImageWatermark, image_geometry, load_images, oriented_rgba, tiled_rects
 
 SUPPORTED = {'.pdf', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'}
 
@@ -35,36 +35,63 @@ class Options:
 
 
 def options_from_dict(values):
+    if not isinstance(values, dict) or not isinstance(values.get('image_watermarks', []), (list, tuple)):
+        raise ValueError('水印设置格式不正确。')
     values = dict(values)
     values['image_watermarks'] = tuple(ImageWatermark(**item) for item in values.get('image_watermarks', []))
     if len({item.uid for item in values['image_watermarks']}) != len(values['image_watermarks']):
         raise ValueError('图片水印标识重复。')
-    return Options(**values)
+    options = Options(**values)
+    if (not all(isinstance(v, str) for v in (options.text, options.family, options.pages, options.color))
+            or not re.fullmatch(r'#[0-9a-fA-F]{6}', options.color)
+            or type(options.text_enabled) is not bool or type(options.tiled) is not bool
+            or type(options.size) not in (float, int) or not 6 <= options.size <= 600):
+        raise ValueError('文字水印设置无效。')
+    for value, minimum, maximum in (
+        (options.opacity, 1, 100), (options.angle, -180, 180),
+        (options.columns, 1, 20), (options.rows, 1, 20),
+        (options.dpi, 72, 600), (options.compression, 0, 100),
+    ):
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError('水印设置超出范围。')
+    return options
 
 
-def validate_options(options):
+def validate_options(options, preview_assets=None):
     # No watermark at all is allowed: export then only rasterizes/flattens
     # and compresses (e.g. text disabled and no image watermark enabled).
-    return load_images(options.image_watermarks)
+    return load_images(options.image_watermarks, preview_assets)
 
 
 class Cancelled(Exception):
     pass
 
 
-def selected_pages(spec, count):
+def page_ranges(spec):
     if not spec.strip():
-        return list(range(count))
+        return []
     spec = spec.replace('，', ',').replace('、', ',').replace('–', '-').replace('—', '-')
-    chosen = set()
+    ranges = []
     for part in spec.split(','):
         match = re.fullmatch(r'\s*(\d+)\s*(?:-\s*(\d+)\s*)?', part)
         if not match:
             raise ValueError('页码格式不正确，请使用 1-3,5,8 这样的格式。')
         first = int(match[1])
         last = int(match[2] or first)
-        if first < 1 or last < first or last > count:
-            raise ValueError(f'页码超出范围：{part.strip()}，此文件共 {count} 页。')
+        if first < 1 or last < first:
+            raise ValueError(f'页码范围无效：{part.strip()}。')
+        ranges.append((first, last))
+    return ranges
+
+
+def selected_pages(spec, count):
+    ranges = page_ranges(spec)
+    if not ranges:
+        return list(range(count))
+    chosen = set()
+    for first, last in ranges:
+        if last > count:
+            raise ValueError(f'页码超出范围：{last}，此文件共 {count} 页。')
         chosen.update(range(first - 1, last))
     return sorted(chosen)
 
@@ -103,9 +130,16 @@ def pdf_image(page, dpi):
 
 
 def pil_image(image):
-    rgba = ImageOps.exif_transpose(image).convert('RGBA')
+    rgba = oriented_rgba(image)
     return QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4,
                   QImage.Format.Format_RGBA8888).copy()
+
+
+def rgba_frame(image):
+    """Copy straight-alpha pixels into Pillow before the local QImage expires."""
+    rgba = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    return Image.frombytes('RGBA', (rgba.width(), rgba.height()), rgba.constBits(),
+                           'raw', 'RGBA', rgba.bytesPerLine(), 1)
 
 
 def watermark(image, options, dpi, image_assets=None):
@@ -156,30 +190,62 @@ def watermark(image, options, dpi, image_assets=None):
     return result
 
 
-def preview(source, page_index, options, include_images=True):
-    source = Path(source)
+def _preview_base(source, page_index, pdf_dpi):
     if source.suffix.lower() == '.pdf':
         with fitz.open(source) as doc:
             if doc.needs_pass:
                 raise ValueError('此 PDF 需要密码，请先解密后再添加。')
             page = doc[page_index]
             # Preview dpi is chosen independently while retaining physical text size.
-            dpi = max(1, min(options.dpi, 100, int(1600 * 72 / max(page.rect.width, page.rect.height))))
-            image = pdf_image(page, dpi)
-    else:
-        with Image.open(source) as original:
-            original.seek(page_index)
-            image = pil_image(original)
-        scale = min(1, 1600 / max(image.width(), image.height()))
-        image = image.scaled(max(1, round(image.width() * scale)), max(1, round(image.height() * scale)),
-                             Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        dpi = options.dpi * scale
-    if source.suffix.lower() != '.pdf' or page_index in selected_pages(options.pages, page_count(source)):
-        if not include_images:
-            from dataclasses import replace
-            options = replace(options, image_watermarks=())
-        image = watermark(image, options, dpi)
-    return image
+            dpi = max(1, min(pdf_dpi, int(1600 * 72 / max(page.rect.width, page.rect.height))))
+            return pdf_image(page, dpi), dpi, len(doc)
+    with Image.open(source) as original:
+        original.seek(page_index)
+        image = pil_image(original)
+    scale = min(1, 1600 / max(image.width(), image.height()))
+    image = image.scaled(max(1, round(image.width() * scale)), max(1, round(image.height() * scale)),
+                         Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    return image, scale, None
+
+
+class PreviewCache:
+    """Keep only the current unmarked thumbnail, scoped to one window."""
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.key = self.base = None
+        self.allowed = False
+
+    def get(self, source, page_index, pdf_dpi):
+        stat = source.stat()
+        key = (source, stat.st_ino, stat.st_size, stat.st_mtime_ns, page_index, pdf_dpi)
+        if key != self.key:
+            self.base = _preview_base(source, page_index, pdf_dpi)
+            self.key = key
+        return self.base
+
+
+def preview(source, page_index, options, include_images=True, cache=None):
+    source = Path(source)
+    pdf_dpi = min(options.dpi, 100) if source.suffix.lower() == '.pdf' else None
+    load = cache.get if cache is not None else _preview_base
+    image, scale, count = load(source, page_index, pdf_dpi)
+    allowed = count is None or page_index in selected_pages(options.pages, count)
+    if cache is not None:
+        cache.allowed = allowed
+    if not allowed:
+        return QImage(image)
+    if not include_images:
+        options = replace(options, image_watermarks=())
+    return watermark(image, options, scale if count is not None else options.dpi * scale)
+
+
+def _frame_count(image, source):
+    count = getattr(image, 'n_frames', 1)
+    if count > 1 and Path(source).suffix.lower() not in {'.tif', '.tiff'}:
+        raise ValueError('暂不支持动态图片，请先转成静态图片；多页 TIFF 可以直接处理。')
+    return count
 
 
 def page_count(source):
@@ -189,10 +255,7 @@ def page_count(source):
                 raise ValueError('此 PDF 需要密码，请先解密后再添加。')
             return len(doc)
     with Image.open(source) as image:
-        count = getattr(image, 'n_frames', 1)
-        if count > 1 and Path(source).suffix.lower() not in {'.tif', '.tiff'}:
-            raise ValueError('暂不支持动态图片，请先转成静态图片；多页 TIFF 可以直接处理。')
-        return count
+        return _frame_count(image, source)
 
 
 def unique_destination(folder, source):
@@ -208,7 +271,6 @@ def export_file(source, folder, options, progress=lambda done,total: None, cance
     source, folder = Path(source), Path(folder)
     if image_assets is None:
         image_assets = validate_options(options)
-    page_count(source)
     folder.mkdir(parents=True, exist_ok=True)
     destination = unique_destination(folder, source)
     descriptor, temporary = tempfile.mkstemp(prefix='.watermark-', suffix=source.suffix, dir=folder)
@@ -237,14 +299,14 @@ def export_file(source, folder, options, progress=lambda done,total: None, cance
         else:
             frames = []
             with Image.open(source) as original:
-                total = getattr(original, 'n_frames', 1)
+                total = _frame_count(original, source)
                 for index in range(total):
                     if cancelled():
                         raise Cancelled()
                     original.seek(index)
                     image = watermark(pil_image(original), options, options.dpi, image_assets)
-                    with Image.open(BytesIO(png_bytes(image))) as encoded:
-                        frame = encoded.copy()
+                    frame = rgba_frame(image)
+                    del image
                     if source.suffix.lower() in {'.jpg', '.jpeg', '.bmp'}:
                         background = Image.new('RGB', frame.size, 'white')
                         background.paste(frame, mask=frame.getchannel('A'))

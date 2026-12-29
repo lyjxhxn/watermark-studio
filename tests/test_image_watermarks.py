@@ -1,6 +1,5 @@
 from dataclasses import asdict, replace
 import json
-import atexit
 import math
 from pathlib import Path
 import sys
@@ -14,35 +13,19 @@ from PIL import Image, ImageDraw, ImageChops
 from PySide6.QtCore import Qt, QSettings, QPointF, QTimer, QRectF
 from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
 
 from engine import Options, export_file, watermark, preview, pdf_image, png_bytes, options_from_dict, validate_options
 from image_watermarks import AssetCache, ImageWatermark, image_geometry, tiled_rects
-from main import MainWindow, configure_appearance, configure_language
+from main import MainWindow
+from tests.qt_support import app, release_window
 from version import APP_VERSION
 from pdf_watermark_dialog import PdfWatermarkDialog
-
-app = QApplication.instance() or QApplication([])
-if not getattr(app,'_test_shutdown_registered',False):
-    def _shutdown_app():
-        # A failing Qt teardown must not turn a passing suite into exit 1
-        # (observed on Windows CI: "Ran 30 tests ... OK" then exit code 1).
-        try:
-            for widget in app.topLevelWidgets():
-                widget.close()
-            app.processEvents()
-            app.shutdown()
-        except Exception:
-            pass
-    atexit.register(_shutdown_app)
-    app._test_shutdown_registered=True
-configure_appearance(app)
-configure_language(app)
 
 
 class ImageWatermarkTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.cache = AssetCache(self.root/'cache')
         self.logo = self.root/'logo.png'
@@ -61,22 +44,11 @@ class ImageWatermarkTests(unittest.TestCase):
                 page = doc.new_page(width=size[0], height=size[1])
                 page.insert_text((20, 30), 'Synthetic document', fontsize=14)
             doc.save(self.pdf)
-        self.windows = []
-
-    def tearDown(self):
-        for window in self.windows:
-            if window.worker:
-                window.worker.cancel_event.set()
-                window.worker.wait(30000)
-                app.processEvents()
-            window.close()
-        app.processEvents()
-        self.temporary.cleanup()
 
     def window(self, settings=None):
         window = MainWindow(settings=settings or QSettings(str(self.root/'settings.ini'), QSettings.Format.IniFormat),
                             interactive=False, cache_dir=self.root/'gui-cache')
-        self.windows.append(window)
+        self.addCleanup(release_window, window)
         window.show()
         app.processEvents()
         return window
@@ -98,6 +70,7 @@ class ImageWatermarkTests(unittest.TestCase):
                 page.draw_rect(fitz.Rect(10,10,90,90),fill=color,color=None,fill_opacity=.5)
             doc.save(source)
         dialog = PdfWatermarkDialog(source)
+        self.addCleanup(release_window, dialog)
         dialog.show()
         app.processEvents()
         dialog.page_spin.setValue(2)
@@ -214,6 +187,91 @@ class ImageWatermarkTests(unittest.TestCase):
         self.cache.cleanup([])
         self.assertFalse(Path(self.mark.asset_path).exists())
 
+    def test_cache_replacement_blocks_export_and_reimport_repairs_it(self):
+        window = self.window()
+        window.add_files([str(self.source)])
+        window.add_watermark_images([str(self.logo)])
+        window.refresh_preview()
+        mark = window.image_marks[0]
+        path = Path(mark.asset_path)
+        original = path.read_bytes()
+        Image.new('RGB', (100, 50), 'blue').save(path)
+        with self.assertRaisesRegex(ValueError, '损坏'):
+            validate_options(window.get_options())
+        with patch.object(window, 'show_message') as message:
+            window.export_button.click()
+            self.assertIsNone(window.worker)
+            self.assertIn('损坏', message.call_args.args[1])
+        self.assertFalse(window.export_button.isEnabled())
+        self.assertIn(mark.uid, window.image_errors)
+        self.assertNotIn(mark.uid, window.canvas.overlays)
+        window.add_watermark_images([str(self.logo)])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertTrue(window.export_button.isEnabled())
+        self.assertFalse(window.image_errors)
+        snapshot = validate_options(window.get_options(), window.image_assets)
+        self.assertIs(snapshot[mark.uid], window.image_assets[mark.uid])
+        path.write_bytes(b'broken')
+        window.asset_cache.import_image(self.logo)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_malformed_settings_preserve_cache_until_explicit_recovery(self):
+        cached = Path(AssetCache(self.root/'gui-cache').import_image(self.logo).asset_path)
+        for i, raw in enumerate(('[]', '{"color":null}', '{"text":', '{"image_watermarks":{}}',
+                                 '{"dpi":999}', '{"text_enabled":"false"}')):
+            with self.subTest(raw=raw):
+                path = self.root/f'bad-{i}.ini'
+                settings = QSettings(str(path), QSettings.Format.IniFormat)
+                settings.setValue('options', raw)
+                settings.sync()
+                original = path.read_bytes()
+                window = self.window(settings)
+                self.assertTrue(window.settings_load_failed)
+                self.assertIn('暂停保存', window.status.text())
+                window.text_edit.setPlainText('不覆盖')
+                release_window(window)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertTrue(cached.exists())
+                window = self.window(settings)
+                window.reset_button.click()
+                self.assertFalse(window.settings_load_failed)
+                window.text_edit.setPlainText('已恢复')
+                window.folder_edit.setText(str(self.root))
+                release_window(window)
+                backups = list(self.root.glob(path.name+'.*.bak'))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(backups[0].read_bytes(), original)
+                reopened = self.window(settings)
+                self.assertEqual(reopened.text_edit.toPlainText(), '已恢复')
+                self.assertEqual(reopened.folder_edit.text(), str(self.root))
+                release_window(reopened)
+                self.assertTrue(cached.exists())
+
+    def test_cannot_reset_without_valid_backup(self):
+        settings = QSettings(str(self.root/'broken.ini'), QSettings.Format.IniFormat)
+        settings.setValue('options', '{')
+        settings.sync()
+        with patch.object(Path, 'write_bytes', side_effect=OSError('read only')):
+            window = self.window(settings)
+            window.reset_options()
+            self.assertTrue(window.settings_load_failed)
+            self.assertEqual(settings.value('options'), '{')
+        window.reset_options()
+        self.assertFalse(window.settings_load_failed)
+
+    def test_cleanup_requires_successful_save_and_explicit_removal(self):
+        window = self.window()
+        window.add_watermark_images([str(self.logo), str(self.logo)])
+        cached = Path(window.image_marks[0].asset_path)
+        window.remove_image()
+        self.assertTrue(cached.exists())
+        with patch.object(window.settings, 'status', return_value=QSettings.Status.AccessError):
+            window.remove_image()
+            self.assertTrue(cached.exists())
+            self.assertIn('保存失败', window.status.text())
+        self.assertTrue(window.save_settings())
+        self.assertFalse(cached.exists())
+
     def test_bad_dynamic_and_fully_transparent_assets_rejected(self):
         transparent = self.root/'empty.png'
         Image.new('RGBA',(10,10)).save(transparent)
@@ -242,7 +300,7 @@ class ImageWatermarkTests(unittest.TestCase):
         window.save_settings()
         cached = window.image_marks[0].asset_path
         self.logo.unlink()
-        window.close()
+        release_window(window)
         reopened = self.window(settings)
         self.assertEqual(len(reopened.image_marks),2)
         self.assertFalse(reopened.text_enabled.isChecked())

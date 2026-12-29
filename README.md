@@ -1,10 +1,12 @@
-# 水印工坊 v1.3.0 · Watermark Studio
+# 水印工坊 v1.3.1 · Watermark Studio
 
 Windows 桌面水印工具，支持 PDF 和常见图片格式。文字、透明图片和所选 PDF 页面可以同时叠加，在预览中拖动位置、拉动四角等比缩放、拖动圆形手柄旋转，实时预览、批量导出。
 
 水印直接与页面内容合成为图片像素，PDF 每页包含一张不透明图片，没有独立的水印文字、注释或水印图层。全部文件在本机处理。
 
-**[下载 Windows EXE](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.3.0/watermark-studio-v1.3.0-windows-x64.exe)** · **[下载完整便携包](https://github.com/lyjxhxn/watermark-studio/releases/download/v1.3.0/watermark-studio-v1.3.0-windows-x64.zip)** · [所有版本](https://github.com/lyjxhxn/watermark-studio/releases)
+**[下载最新正式版 EXE 和便携包](https://github.com/lyjxhxn/watermark-studio/releases/latest)** · [所有版本](https://github.com/lyjxhxn/watermark-studio/releases)
+
+v1.3.1 优化了图片导出与当前页预览。调整文字时复用底图。批量导出会单独记录无法读取的文件并继续处理其余文件。16 位灰度 PNG 和 TIFF 按完整灰阶范围转换为 8 位后合成。
 
 ![水印工坊桌面界面，使用软件生成的演示内容](docs/images/desktop.png)
 
@@ -49,7 +51,7 @@ Windows 桌面水印工具，支持 PDF 和常见图片格式。文字、透明�
 
 图片保留自身透明通道，再叠加独立不透明度。文字先绘制，图片随后叠加；图片布局统一应用到批量文件。未包含在 PDF 水印页码中的页面不显示图片水印或编辑手柄。导出文件中不会包含选框、缩放手柄或独立水印对象。
 
-关闭重开会恢复图片和布局；图片副本仅保存在本机软件数据目录。缺失或损坏的副本会标红并阻止遗漏导出，可移除后重新添加。恢复默认设置会清空图片列表并清理无引用副本，原始图片保持不变。
+关闭重开会恢复图片和布局。预览和导出会校验图片副本，副本缺失、损坏或被替换时可重新添加原图。正常恢复默认设置会清理已移除且不再引用的副本。若设置损坏，程序会暂停保存，保留原副本，待备份成功后可点击“恢复默认设置并重新启用保存”。
 
 ### 分辨率与压缩
 
