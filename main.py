@@ -24,6 +24,7 @@ from version import APP_VERSION
 from image_watermarks import AssetCache, read_image, image_geometry
 from watermark_canvas import WatermarkCanvas
 from pdf_watermark_dialog import PdfWatermarkDialog
+from update_dialog import UpdateDialog
 
 APP_NAME = '水印工坊'
 
@@ -49,6 +50,7 @@ QPushButton#primary { color: white; background: #6c5ce7; border: 0; font-weight:
 QPushButton#primary:hover { background: #5b4acf; }
 QPushButton#primary:disabled { background: #beb7ee; }
 QPushButton#quiet { background: transparent; border: 0; padding: 6px 8px; color: #768097; }
+QPushButton#checkUpdates { color: #6256cc; border-color: #dad6f9; padding: 4px 10px; }
 QPushButton#colorPickerButton { text-align: left; padding: 6px 12px; background: #fafbfe; }
 QPushButton#colorPickerButton:hover { background: #f0effc; border-color: #b5afe2; }
 QPushButton#colorPickerButton:pressed { background: #e5e2fa; }
@@ -212,6 +214,7 @@ class MainWindow(QMainWindow):
         self.settings_load_failed = False
         self.saved_marks = ()
         self.interactive = interactive
+        self.update_dialog = None
         self.worker = None
         self.preview_image = None
         self.preview_cache = PreviewCache()
@@ -259,6 +262,12 @@ class MainWindow(QMainWindow):
         name_line.addWidget(label(APP_NAME, 'title'))
         self.version_label = label('v' + APP_VERSION, 'badge')
         name_line.addWidget(self.version_label)
+        self.update_button = QPushButton('检查更新')
+        self.update_button.setObjectName('checkUpdates')
+        self.update_button.setIcon(QIcon(str(Path(__file__).with_name('assets') / 'refresh.svg')))
+        self.update_button.setToolTip('检查 GitHub 上的最新正式版')
+        self.update_button.clicked.connect(self.check_for_updates)
+        name_line.addWidget(self.update_button)
         name_line.addStretch()
         titles.addLayout(name_line)
         titles.addWidget(label('让每一份文件，都有你的印记。', 'subtitle'))
@@ -514,6 +523,11 @@ class MainWindow(QMainWindow):
         self.status = label('就绪  ·  原文件会保留，重名输出会自动编号。', 'hint')
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
+
+    def check_for_updates(self):
+        if self.update_dialog is None:
+            self.update_dialog = UpdateDialog(self)
+        self.update_dialog.start()
 
     def build_image_panel(self):
         panel = QWidget()
@@ -1228,6 +1242,8 @@ class MainWindow(QMainWindow):
             self.show_message('正在结束导出', '已请求取消，请等待当前页面处理结束后再关闭窗口。')
             event.ignore()
             return
+        if self.update_dialog is not None:
+            self.update_dialog.close()
         self.save_timer.stop()
         self.preview_timer.stop()
         self.save_settings()

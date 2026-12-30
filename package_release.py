@@ -50,7 +50,7 @@ for name in ['LICENSE', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md'
 source_folder = release / '源码'
 source_folder.mkdir(exist_ok=True)
 for name in ['main.py', 'engine.py', 'single_instance.py', 'image_watermarks.py', 'watermark_canvas.py', 'version.py', 'pdf_watermark_dialog.py',
-             'requirements.txt', 'build.ps1', 'make_icon.py',
+             'update_dialog.py', 'requirements.txt', 'build.ps1', 'make_icon.py',
              'package_release.py', 'make_demo_assets.py', '水印工坊.spec', '.gitignore', '.gitattributes',
              'app.ico', 'app.png', 'LICENSE', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md']:
     shutil.copy2(root / name, source_folder / name)
@@ -65,6 +65,7 @@ if obsolete_local_check.exists():
     obsolete_local_check.unlink()
 shutil.copy2(root / 'tests/test_single_instance.py', source_folder / 'tests/test_single_instance.py')
 shutil.copy2(root / 'tests/test_image_watermarks.py', source_folder / 'tests/test_image_watermarks.py')
+shutil.copy2(root / 'tests/test_updates.py', source_folder / 'tests/test_updates.py')
 for filename, destination in [
     ('desktop.png', '界面预览.png'),
     ('export-settings.png', '分辨率与压缩滑块.png'),

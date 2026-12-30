@@ -1,4 +1,4 @@
-# 水印工坊 v1.3.1 · Watermark Studio
+# 水印工坊 v1.4.1 · Watermark Studio
 
 Windows 桌面水印工具，支持 PDF 和常见图片格式。文字、透明图片和所选 PDF 页面可以同时叠加，在预览中拖动位置、拉动四角等比缩放、拖动圆形手柄旋转，实时预览、批量导出。
 
@@ -6,7 +6,7 @@ Windows 桌面水印工具，支持 PDF 和常见图片格式。文字、透明�
 
 **[下载最新正式版 EXE 和便携包](https://github.com/lyjxhxn/watermark-studio/releases/latest)** · [所有版本](https://github.com/lyjxhxn/watermark-studio/releases)
 
-v1.3.1 优化了图片导出与当前页预览。调整文字时复用底图。批量导出会单独记录无法读取的文件并继续处理其余文件。16 位灰度 PNG 和 TIFF 按完整灰阶范围转换为 8 位后合成。
+v1.4.1 新增“检查更新”。点击顶部版本号旁的按钮，即可查询 GitHub 最新正式版。发现新版时可直接下载 Windows x64 单文件 EXE，程序会在保存前核对文件大小和 SHA-256。检查更新只在点击时联网，不上传文档、图片或水印设置。
 
 ![水印工坊桌面界面，使用软件生成的演示内容](docs/images/desktop.png)
 
@@ -99,6 +99,7 @@ python package_release.py
 | 文件 | 用途 |
 | --- | --- |
 | `main.py` | 桌面界面、预览与批量任务 |
+| `update_dialog.py` | 检查 GitHub 正式版、下载和校验新版 EXE |
 | `engine.py` | PDF/图片合成与导出 |
 | `single_instance.py` | 单实例锁与窗口激活通信 |
 | `image_watermarks.py`、`watermark_canvas.py` | 图片缓存、统一布局与交互画布 |
